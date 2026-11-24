@@ -25,6 +25,7 @@
 //   [259]     = is_lui
 //   [260]     = is_auipc
 //   [264:261] = alu_sel_id
+//   [266:265] = alu_result_sel_id
 //
 //
 // ex_mem [153:0] :
@@ -98,7 +99,7 @@ module top (
 
 
   // ID stage intermediate signals
-  wire [264:0] id_ex;
+  wire [266:0] id_ex;
 
 
   // control_unit/data path interface
@@ -166,6 +167,9 @@ module top (
 
   wire [  3:0] alu_sel_id;
 
+  wire [  1:0] id_ex_alu_result_sel_nxt;
+  reg  [  1:0] alu_result_sel_id;
+  reg  [  1:0] id_ex_alu_result_sel_current;
   // EX stage intermediate signals
   wire [154:0] ex_mem;
 
@@ -262,15 +266,7 @@ module top (
 
 
 
-  rca #(
-      .n(64)
-  ) adder1 (
-      .x(64'h0000_0000_0000_0004),
-      .y(pc_64_addr_if),
-      .c_in(1'b0),
-      .s(inst_addr_plus4_if),
-      .c_out()  //we'll ignore the overflow for now
-  );
+  assign inst_addr_plus4_if = pc_64_addr_if + 4;
   // program counter
   prog_count #(
       .INST_MEMORY_SIZE(16384)
@@ -389,7 +385,7 @@ module top (
   assign id_ex[259] = id_ex_is_lui_ctrl_current;
   assign id_ex[260] = id_ex_is_auipc_ctrl_current;
   assign id_ex[264:261] = id_ex_alu_sel_current;
-
+  assign id_ex[266:265] = id_ex_alu_result_sel_current;
 
   always @(posedge clk) begin  //stuff that needed to be clocked  ; current state logic
     id_ex_alu_ctrl_current                 <= id_ex_alu_ctrl_nxt;
@@ -406,6 +402,7 @@ module top (
     id_ex_is_lui_ctrl_current              <= id_ex_is_lui_nxt;
     id_ex_is_auipc_ctrl_current            <= id_ex_is_auipc_nxt;
     id_ex_alu_sel_current                  <= alu_sel_id;
+    id_ex_alu_result_sel_current           <= id_ex_alu_result_sel_nxt;
   end
 
   // next state logic
@@ -422,8 +419,15 @@ module top (
   assign id_ex_previous_prediction_addr_nxt = if_id[102:98];
   assign id_ex_is_lui_nxt = is_lui_id;
   assign id_ex_is_auipc_nxt = is_auipc_id;
+  assign id_ex_alu_result_sel_nxt = alu_result_sel_id;
 
-
+  //
+  always @(*) begin
+    if (branch_ctrl_id & reg_write_ctrl_id) alu_result_sel_id = 2'b00;
+    else if (is_auipc_id) alu_result_sel_id = 2'b01;
+    else if (is_lui_id) alu_result_sel_id = 2'b10;
+    else alu_result_sel_id = 2'b01;
+  end
 
 
 
@@ -503,13 +507,18 @@ module top (
     ex_mem_current_state[68:5] <= return_addr_ex;
     ex_mem_current_state[69]   <= zero_flag;
 
-    if (id_ex[1] & id_ex[4])  // if jal/jalr (branch & reg_write)
-      ex_mem_current_state[101:70] <= link_addr;
-    else if (id_ex[260])  // if auipc
-      ex_mem_current_state[101:70] <= alu_result_ex;
-    else if (id_ex[259])  // if lui
-      ex_mem_current_state[101:70] <= id_ex[167:136];  // imm_out for lui; no need for alu
-    else ex_mem_current_state[101:70] <= alu_result_ex;
+    case (id_ex[266:265])
+      2'b00:   ex_mem_current_state[101:70] <= link_addr;
+      2'b01:   ex_mem_current_state[101:70] <= alu_result_ex;
+      2'b10:   ex_mem_current_state[101:70] <= id_ex[167:136];
+      default: ex_mem_current_state[101:70] <= alu_result_ex;
+    endcase
+
+
+
+
+
+
 
     ex_mem_current_state[133:102] <= write_data_ex;
     ex_mem_current_state[138:134] <= rd_ex;
@@ -536,8 +545,8 @@ module top (
 
   // ALU
   assign alu_src_1 = (id_ex[260]) ? id_ex[39:8] : alu_muxA_src;  // [260] is_auipc, [39:8] pc
-  assign alu_src_2 = (id_ex[5]) ? id_ex [167:136] : alu_muxB_src ;//[5] alu_src_ctrl_id ,
-                                                                //[167:136] for immed, [135:104] reg_file_out2_id.
+  assign alu_src_2 = (id_ex[5]) ? id_ex[167:136] : alu_muxB_src;  //[5] alu_src_ctrl_id ,
+  //[167:136] for immed, [135:104] reg_file_out2_id.
 
   assign alu_sel_ex = id_ex[264:261];  // alu_control output
 
@@ -590,8 +599,8 @@ module top (
       2'b00: alu_muxA_src = id_ex[103:72];
       2'b10: alu_muxA_src = ex_mem[101:70];
       2'b01:
-      alu_muxA_src = (mem_wb[0]) ? mem_wb[33:2] : mem_wb [65:34];  // [0] is mem_to_reg ctrl signal,
-                                                                // [32:2] is readed_data_mem, [65:34] is the alu_result
+      alu_muxA_src = (mem_wb[0]) ? mem_wb[33:2] : mem_wb[65:34];  // [0] is mem_to_reg ctrl signal,
+      // [32:2] is readed_data_mem, [65:34] is the alu_result
       default: alu_muxA_src = id_ex[103:72];
     endcase
   end
@@ -703,7 +712,7 @@ module top (
   );
 
   // third mux (write back mux)
-  assign write_back_data  = mem_wb[0] ? loaded_data : mem_wb [65:34] ;
+  assign write_back_data = mem_wb[0] ? loaded_data : mem_wb[65:34];
   assign regwrite_ctrl_wb = mem_wb[1];
 
 
