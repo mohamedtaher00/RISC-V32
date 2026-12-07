@@ -13,7 +13,7 @@ all: sim
 $(HEX): $(SRC)
 	$(AS) -march=rv32i $(SRC) -o code.o
 	$(LD) -m elf32lriscv -Ttext=0x800000 -o code.elf code.o
-	$(OBJDUMP) -d code.o | awk '$$2 ~ /^[0-9a-f]+$$/ { \
+	$(OBJDUMP) -d code.elf | awk '$$2 ~ /^[0-9a-f]+$$/ { \
 		code = $$2; pad = 8 - length(code); \
 		while (pad-- > 0) code = "0" code; print code }' > $(HEX)
 
