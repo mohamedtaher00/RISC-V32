@@ -1,0 +1,3 @@
+[submodule "riscv-tests-for-RV32I"]
+	path = riscv-tests-for-RV32I
+	url = git@github.com:Nourishere/riscv-tests-for-RV32I.git
